@@ -1,0 +1,34 @@
+diff --git a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+index 010bda4..54628fa 100644
+--- a/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
++++ b/ps2xRuntime/src/lib/gs/gs_cpu_backend.cpp
+@@ -25,6 +25,12 @@
+ #include <iostream>
+ #include <stdexcept>
+ 
++// MSVC has no GNU attributes; these ones are only optimisation hints.
++#if defined(_MSC_VER) && !defined(__clang__) && !defined(__attribute__)
++#define __attribute__(x)
++#endif
++
++
+ using namespace GSInternal;
+ 
+ namespace
+diff --git a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
+index ec69e25..6b581ef 100644
+--- a/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gs_memory.cpp
+@@ -2,6 +2,12 @@
+ 
+ #include "runtime/gs/ps2_gs_memory.h"
+ 
++// MSVC has no GNU attributes; these ones are only optimisation hints.
++#if defined(_MSC_VER) && !defined(__clang__) && !defined(__attribute__)
++#define __attribute__(x)
++#endif
++
++
+ namespace GSMem
+ {
+     using C32Traits  = PixelStorageTraits<C32>;

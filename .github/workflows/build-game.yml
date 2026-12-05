@@ -1,0 +1,101 @@
+name: Build game
+
+# Recompiles The Shield's executable (SLUS_210.40) into ShieldRecomp.exe on a
+# GitHub-hosted Windows machine, for people without a local compiler.
+#
+# Real build: the repository MUST be private. Upload your own SLUS_210.40 to
+# the private/ folder (and optionally the Ghidra export to private/ghidra/).
+# The result is published as a release that only you can see.
+#
+# Test build: runs automatically while private/SLUS_210.40 is absent (or pick
+# "dummy" by hand). Uses a made-up ELF with no game code, to check that the
+# pipeline works. Safe in a public repo.
+
+on:
+  workflow_dispatch:
+    inputs:
+      elf:
+        description: 'Which executable to build'
+        type: choice
+        options: [repo, dummy]
+        default: repo
+  push:
+    paths:
+      - 'private/**'
+      - 'scripts/**'
+      - 'src/**'
+      - 'patches/**'
+      - 'config/**'
+      - 'tools/test/**'
+      - '.github/workflows/build-game.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 300
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # Your upload if there is one, otherwise the dummy (pipeline test).
+      - name: Choose the executable
+        shell: pwsh
+        run: |
+          $source = '${{ github.event.inputs.elf }}'
+          if (-not $source) { $source = if (Test-Path private/SLUS_210.40) { 'repo' } else { 'dummy' } }
+          "ELF_SOURCE=$source" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Building from: $source"
+
+      - name: Refuse to build game code in a public repository
+        if: env.ELF_SOURCE == 'repo' && github.event.repository.private == false
+        shell: pwsh
+        run: |
+          Write-Host "::error::This repository is public. Make it private (Settings > General > Danger Zone > Change visibility) before uploading game files, then run again."
+          exit 1
+
+      - name: Get the executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force game, work | Out-Null
+          if ($env:ELF_SOURCE -eq 'dummy') {
+            python tools/test/make_dummy_elf.py game/SLUS_210.40
+          } else {
+            if (-not (Test-Path private/SLUS_210.40)) {
+              Write-Host "::error::private/SLUS_210.40 not found. Upload it from your disc to the private folder."
+              exit 1
+            }
+            Copy-Item private/SLUS_210.40 game/
+            if (Test-Path private/ghidra) { Copy-Item private/ghidra work/ghidra -Recurse }
+          }
+
+      - name: Set up PS2Recomp and tools
+        shell: pwsh
+        run: .\scripts\setup.ps1
+
+      - name: Recompile and build
+        shell: pwsh
+        run: |
+          if (Test-Path work/ghidra/shield_ghidra.toml) { .\scripts\recompile.ps1 } else { .\scripts\recompile.ps1 -UseAnalyzer }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Get-ChildItem dist | Format-Table Name, Length
+          Compress-Archive -Path dist\* -DestinationPath ShieldRecomp-windows.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShieldRecomp-${{ env.ELF_SOURCE }}
+          path: ShieldRecomp-windows.zip
+
+      - name: Publish private release
+        if: env.ELF_SOURCE == 'repo' && github.event.repository.private == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete game-build --yes --cleanup-tag 2>&1 | Out-Null
+          gh release create game-build ShieldRecomp-windows.zip --prerelease `
+            --title "ShieldRecomp (your build)" `
+            --notes "Recompiled from your SLUS_210.40, commit ${{ github.sha }}. Private: do not share."

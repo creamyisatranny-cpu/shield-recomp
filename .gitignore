@@ -1,13 +1,13 @@
-# Your game files: never commit these
+# Your game files: never commit these (the private/ folder is the one
+# exception, for cloud builds in a private repository)
 *.iso
-*.bin
 *.cue
 *.7z
-game/
-work/
-dist/
+/game/
+/work/
+/dist/
 
 # Build output and fetched dependencies
-build/
-out/
-external/
+/build/
+/out/
+/external/

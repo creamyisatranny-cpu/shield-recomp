@@ -1,0 +1,872 @@
+diff --git a/ps2xRuntime/include/ps2_host_settings.h b/ps2xRuntime/include/ps2_host_settings.h
+new file mode 100644
+index 0000000..8dbb681
+--- /dev/null
++++ b/ps2xRuntime/include/ps2_host_settings.h
+@@ -0,0 +1,510 @@
++#pragma once
++
++// Host-side settings for the PS2Recomp desktop runtime: window, scaling,
++// keyboard/mouse bindings and per-game hack toggles.
++//
++// The runtime reads them once at start-up from the file named by the
++// PS2X_SETTINGS environment variable, or "ps2x_settings.ini" in the working
++// directory. A launcher writes the same file with saveSettings().
++//
++// File format: plain "key = value" lines. "[section]" lines and lines that
++// start with '#' or ';' are ignored, so sections are only for readability.
++
++#include "raylib.h"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cctype>
++#include <cstdlib>
++#include <fstream>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace ps2_host
++{
++    enum class WindowMode : int
++    {
++        Windowed = 0,
++        Borderless = 1,
++        Fullscreen = 2
++    };
++
++    enum class AspectMode : int
++    {
++        Standard4x3 = 0, // what a PS2 on a 4:3 TV shows
++        Wide16x9 = 1,    // pair with a game widescreen hack
++        Stretch = 2      // fill the window
++    };
++
++    // Index i matches bit (1 << i) of the PS2 pad button word.
++    enum PadButton : int
++    {
++        BTN_SELECT = 0,
++        BTN_L3,
++        BTN_R3,
++        BTN_START,
++        BTN_UP,
++        BTN_RIGHT,
++        BTN_DOWN,
++        BTN_LEFT,
++        BTN_L2,
++        BTN_R2,
++        BTN_L1,
++        BTN_R1,
++        BTN_TRIANGLE,
++        BTN_CIRCLE,
++        BTN_CROSS,
++        BTN_SQUARE,
++        BTN_COUNT
++    };
++
++    enum StickDir : int
++    {
++        DIR_UP = 0,
++        DIR_DOWN,
++        DIR_LEFT,
++        DIR_RIGHT,
++        DIR_COUNT
++    };
++
++    // An input code is a raylib KEY_* value, or kMouseBase + MOUSE_BUTTON_*.
++    // 0 means unbound.
++    constexpr int kMouseBase = 1000;
++    constexpr int kBindingsPerAction = 2;
++    using Binding = std::array<int, kBindingsPerAction>;
++
++    struct Settings
++    {
++        // Display
++        int windowWidth = 1280;
++        int windowHeight = 720;
++        WindowMode windowMode = WindowMode::Windowed;
++        bool vsync = true;
++        AspectMode aspect = AspectMode::Standard4x3;
++        bool smoothScaling = true;
++
++        // Per-game hacks; the game override module decides what they patch.
++        bool widescreenHack = false;
++        bool fps60Hack = false;
++        std::string patchFile = "runtime_patches.ini";
++
++        // Mouse
++        bool mouseLook = true;
++        bool captureMouse = true;
++        float mouseSensitivity = 1.0f;
++        float mouseDeadzoneComp = 0.15f; // pushes small moves past the game's stick deadzone
++        bool invertY = false;
++
++        // Keyboard / mouse buttons
++        std::array<Binding, BTN_COUNT> buttons{};
++        std::array<Binding, DIR_COUNT> leftStick{};
++        std::array<Binding, DIR_COUNT> rightStick{};
++    };
++
++    inline const char *buttonKey(int button)
++    {
++        static const char *kNames[BTN_COUNT] = {
++            "select", "l3", "r3", "start", "up", "right", "down", "left",
++            "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"};
++        return (button >= 0 && button < BTN_COUNT) ? kNames[button] : "";
++    }
++
++    inline const char *buttonLabel(int button)
++    {
++        static const char *kLabels[BTN_COUNT] = {
++            "Select", "L3", "R3", "Start", "D-pad Up", "D-pad Right", "D-pad Down", "D-pad Left",
++            "L2", "R2", "L1", "R1", "Triangle", "Circle", "Cross", "Square"};
++        return (button >= 0 && button < BTN_COUNT) ? kLabels[button] : "";
++    }
++
++    inline const char *dirKey(int dir)
++    {
++        static const char *kNames[DIR_COUNT] = {"up", "down", "left", "right"};
++        return (dir >= 0 && dir < DIR_COUNT) ? kNames[dir] : "";
++    }
++
++    struct InputName
++    {
++        int code;
++        const char *name;
++    };
++
++    inline const std::vector<InputName> &inputNames()
++    {
++        static const std::vector<InputName> kNames = {
++            {KEY_A, "A"}, {KEY_B, "B"}, {KEY_C, "C"}, {KEY_D, "D"}, {KEY_E, "E"}, {KEY_F, "F"},
++            {KEY_G, "G"}, {KEY_H, "H"}, {KEY_I, "I"}, {KEY_J, "J"}, {KEY_K, "K"}, {KEY_L, "L"},
++            {KEY_M, "M"}, {KEY_N, "N"}, {KEY_O, "O"}, {KEY_P, "P"}, {KEY_Q, "Q"}, {KEY_R, "R"},
++            {KEY_S, "S"}, {KEY_T, "T"}, {KEY_U, "U"}, {KEY_V, "V"}, {KEY_W, "W"}, {KEY_X, "X"},
++            {KEY_Y, "Y"}, {KEY_Z, "Z"},
++            {KEY_ZERO, "0"}, {KEY_ONE, "1"}, {KEY_TWO, "2"}, {KEY_THREE, "3"}, {KEY_FOUR, "4"},
++            {KEY_FIVE, "5"}, {KEY_SIX, "6"}, {KEY_SEVEN, "7"}, {KEY_EIGHT, "8"}, {KEY_NINE, "9"},
++            {KEY_F1, "F1"}, {KEY_F2, "F2"}, {KEY_F3, "F3"}, {KEY_F4, "F4"}, {KEY_F5, "F5"},
++            {KEY_F6, "F6"}, {KEY_F7, "F7"}, {KEY_F8, "F8"}, {KEY_F9, "F9"}, {KEY_F12, "F12"},
++            {KEY_SPACE, "SPACE"}, {KEY_ENTER, "ENTER"}, {KEY_ESCAPE, "ESCAPE"}, {KEY_TAB, "TAB"},
++            {KEY_BACKSPACE, "BACKSPACE"}, {KEY_INSERT, "INSERT"}, {KEY_DELETE, "DELETE"},
++            {KEY_HOME, "HOME"}, {KEY_END, "END"}, {KEY_PAGE_UP, "PAGE_UP"}, {KEY_PAGE_DOWN, "PAGE_DOWN"},
++            {KEY_UP, "UP"}, {KEY_DOWN, "DOWN"}, {KEY_LEFT, "LEFT"}, {KEY_RIGHT, "RIGHT"},
++            {KEY_LEFT_SHIFT, "LEFT_SHIFT"}, {KEY_RIGHT_SHIFT, "RIGHT_SHIFT"},
++            {KEY_LEFT_CONTROL, "LEFT_CONTROL"}, {KEY_RIGHT_CONTROL, "RIGHT_CONTROL"},
++            {KEY_LEFT_ALT, "LEFT_ALT"}, {KEY_RIGHT_ALT, "RIGHT_ALT"}, {KEY_CAPS_LOCK, "CAPS_LOCK"},
++            {KEY_GRAVE, "GRAVE"}, {KEY_MINUS, "MINUS"}, {KEY_EQUAL, "EQUAL"},
++            {KEY_LEFT_BRACKET, "LEFT_BRACKET"}, {KEY_RIGHT_BRACKET, "RIGHT_BRACKET"},
++            {KEY_BACKSLASH, "BACKSLASH"}, {KEY_SEMICOLON, "SEMICOLON"}, {KEY_APOSTROPHE, "APOSTROPHE"},
++            {KEY_COMMA, "COMMA"}, {KEY_PERIOD, "PERIOD"}, {KEY_SLASH, "SLASH"},
++            {KEY_KP_0, "KP_0"}, {KEY_KP_1, "KP_1"}, {KEY_KP_2, "KP_2"}, {KEY_KP_3, "KP_3"},
++            {KEY_KP_4, "KP_4"}, {KEY_KP_5, "KP_5"}, {KEY_KP_6, "KP_6"}, {KEY_KP_7, "KP_7"},
++            {KEY_KP_8, "KP_8"}, {KEY_KP_9, "KP_9"}, {KEY_KP_ENTER, "KP_ENTER"},
++            {KEY_KP_ADD, "KP_ADD"}, {KEY_KP_SUBTRACT, "KP_SUBTRACT"}, {KEY_KP_MULTIPLY, "KP_MULTIPLY"},
++            {KEY_KP_DIVIDE, "KP_DIVIDE"}, {KEY_KP_DECIMAL, "KP_DECIMAL"},
++            {KEY_PAUSE, "PAUSE"}, {KEY_SCROLL_LOCK, "SCROLL_LOCK"}, {KEY_NUM_LOCK, "NUM_LOCK"},
++            {KEY_PRINT_SCREEN, "PRINT_SCREEN"}, {KEY_MENU, "MENU"},
++            {kMouseBase + MOUSE_BUTTON_LEFT, "MOUSE_LEFT"},
++            {kMouseBase + MOUSE_BUTTON_RIGHT, "MOUSE_RIGHT"},
++            {kMouseBase + MOUSE_BUTTON_MIDDLE, "MOUSE_MIDDLE"},
++            {kMouseBase + MOUSE_BUTTON_SIDE, "MOUSE_SIDE"},
++            {kMouseBase + MOUSE_BUTTON_EXTRA, "MOUSE_EXTRA"},
++            {kMouseBase + MOUSE_BUTTON_FORWARD, "MOUSE_FORWARD"},
++            {kMouseBase + MOUSE_BUTTON_BACK, "MOUSE_BACK"},
++        };
++        return kNames;
++    }
++
++    inline std::string inputName(int code)
++    {
++        if (code == 0)
++            return "NONE";
++        for (const auto &entry : inputNames())
++        {
++            if (entry.code == code)
++                return entry.name;
++        }
++        return "KEY_" + std::to_string(code);
++    }
++
++    inline int inputFromName(std::string_view name)
++    {
++        std::string upper(name);
++        std::transform(upper.begin(), upper.end(), upper.begin(),
++                       [](unsigned char c)
++                       { return static_cast<char>(std::toupper(c)); });
++        if (upper.empty() || upper == "NONE")
++            return 0;
++        for (const auto &entry : inputNames())
++        {
++            if (upper == entry.name)
++                return entry.code;
++        }
++        if (upper.rfind("KEY_", 0) == 0)
++            return std::atoi(upper.c_str() + 4);
++        return 0;
++    }
++
++    inline Binding bind(int a, int b = 0) { return Binding{a, b}; }
++
++    // Keyboard + mouse defaults for a third-person shooter. Adjust in the launcher.
++    inline void applyDefaultBindings(Settings &s)
++    {
++        s.buttons.fill(Binding{});
++        s.buttons[BTN_CROSS] = bind(KEY_SPACE, KEY_ENTER);
++        s.buttons[BTN_CIRCLE] = bind(KEY_LEFT_CONTROL, KEY_BACKSPACE);
++        s.buttons[BTN_SQUARE] = bind(KEY_R);
++        s.buttons[BTN_TRIANGLE] = bind(KEY_E);
++        s.buttons[BTN_L1] = bind(kMouseBase + MOUSE_BUTTON_RIGHT);
++        s.buttons[BTN_R1] = bind(kMouseBase + MOUSE_BUTTON_LEFT);
++        s.buttons[BTN_L2] = bind(KEY_Q);
++        s.buttons[BTN_R2] = bind(KEY_F);
++        s.buttons[BTN_L3] = bind(KEY_LEFT_SHIFT);
++        s.buttons[BTN_R3] = bind(kMouseBase + MOUSE_BUTTON_MIDDLE, KEY_V);
++        s.buttons[BTN_START] = bind(KEY_ESCAPE);
++        s.buttons[BTN_SELECT] = bind(KEY_TAB);
++        s.buttons[BTN_UP] = bind(KEY_UP, KEY_ONE);
++        s.buttons[BTN_DOWN] = bind(KEY_DOWN, KEY_TWO);
++        s.buttons[BTN_LEFT] = bind(KEY_LEFT, KEY_THREE);
++        s.buttons[BTN_RIGHT] = bind(KEY_RIGHT, KEY_FOUR);
++
++        s.leftStick[DIR_UP] = bind(KEY_W);
++        s.leftStick[DIR_DOWN] = bind(KEY_S);
++        s.leftStick[DIR_LEFT] = bind(KEY_A);
++        s.leftStick[DIR_RIGHT] = bind(KEY_D);
++
++        s.rightStick[DIR_UP] = bind(KEY_I);
++        s.rightStick[DIR_DOWN] = bind(KEY_K);
++        s.rightStick[DIR_LEFT] = bind(KEY_J);
++        s.rightStick[DIR_RIGHT] = bind(KEY_L);
++    }
++
++    inline Settings defaultSettings()
++    {
++        Settings s;
++        applyDefaultBindings(s);
++        return s;
++    }
++
++    namespace detail
++    {
++        inline std::string trim(std::string_view v)
++        {
++            size_t b = 0;
++            size_t e = v.size();
++            while (b < e && std::isspace(static_cast<unsigned char>(v[b])))
++                ++b;
++            while (e > b && std::isspace(static_cast<unsigned char>(v[e - 1])))
++                --e;
++            return std::string(v.substr(b, e - b));
++        }
++
++        inline std::string lower(std::string v)
++        {
++            std::transform(v.begin(), v.end(), v.begin(),
++                           [](unsigned char c)
++                           { return static_cast<char>(std::tolower(c)); });
++            return v;
++        }
++
++        inline bool parseBool(const std::string &v, bool fallback)
++        {
++            const std::string l = lower(v);
++            if (l == "1" || l == "true" || l == "yes" || l == "on")
++                return true;
++            if (l == "0" || l == "false" || l == "no" || l == "off")
++                return false;
++            return fallback;
++        }
++
++        inline int parseInt(const std::string &v, int fallback, int lo, int hi)
++        {
++            char *end = nullptr;
++            const long parsed = std::strtol(v.c_str(), &end, 10);
++            if (end == v.c_str())
++                return fallback;
++            return static_cast<int>(std::clamp<long>(parsed, lo, hi));
++        }
++
++        inline float parseFloat(const std::string &v, float fallback, float lo, float hi)
++        {
++            char *end = nullptr;
++            const float parsed = std::strtof(v.c_str(), &end);
++            if (end == v.c_str())
++                return fallback;
++            return std::clamp(parsed, lo, hi);
++        }
++
++        inline Binding parseBinding(const std::string &v)
++        {
++            Binding out{};
++            size_t slot = 0;
++            size_t start = 0;
++            while (start <= v.size() && slot < out.size())
++            {
++                size_t comma = v.find(',', start);
++                if (comma == std::string::npos)
++                    comma = v.size();
++                const std::string part = trim(std::string_view(v).substr(start, comma - start));
++                const int code = inputFromName(part);
++                if (code != 0)
++                    out[slot++] = code;
++                start = comma + 1;
++            }
++            return out;
++        }
++
++        inline std::string formatBinding(const Binding &b)
++        {
++            std::string out;
++            for (int code : b)
++            {
++                if (code == 0)
++                    continue;
++                if (!out.empty())
++                    out += ", ";
++                out += inputName(code);
++            }
++            return out.empty() ? "NONE" : out;
++        }
++    }
++
++    inline void applySetting(Settings &s, const std::string &rawKey, const std::string &value)
++    {
++        using namespace detail;
++        const std::string key = lower(rawKey);
++
++        if (key == "window_width")
++            s.windowWidth = parseInt(value, s.windowWidth, 320, 15360);
++        else if (key == "window_height")
++            s.windowHeight = parseInt(value, s.windowHeight, 240, 8640);
++        else if (key == "window_mode")
++        {
++            const std::string l = lower(value);
++            if (l == "borderless")
++                s.windowMode = WindowMode::Borderless;
++            else if (l == "fullscreen")
++                s.windowMode = WindowMode::Fullscreen;
++            else
++                s.windowMode = WindowMode::Windowed;
++        }
++        else if (key == "vsync")
++            s.vsync = parseBool(value, s.vsync);
++        else if (key == "aspect")
++        {
++            const std::string l = lower(value);
++            if (l == "16:9")
++                s.aspect = AspectMode::Wide16x9;
++            else if (l == "stretch")
++                s.aspect = AspectMode::Stretch;
++            else
++                s.aspect = AspectMode::Standard4x3;
++        }
++        else if (key == "smooth_scaling")
++            s.smoothScaling = parseBool(value, s.smoothScaling);
++        else if (key == "widescreen_hack")
++            s.widescreenHack = parseBool(value, s.widescreenHack);
++        else if (key == "fps60_hack")
++            s.fps60Hack = parseBool(value, s.fps60Hack);
++        else if (key == "patch_file")
++            s.patchFile = value;
++        else if (key == "mouse_look")
++            s.mouseLook = parseBool(value, s.mouseLook);
++        else if (key == "capture_mouse")
++            s.captureMouse = parseBool(value, s.captureMouse);
++        else if (key == "mouse_sensitivity")
++            s.mouseSensitivity = parseFloat(value, s.mouseSensitivity, 0.05f, 10.0f);
++        else if (key == "mouse_deadzone_comp")
++            s.mouseDeadzoneComp = parseFloat(value, s.mouseDeadzoneComp, 0.0f, 0.6f);
++        else if (key == "invert_y")
++            s.invertY = parseBool(value, s.invertY);
++        else if (key.rfind("bind.", 0) == 0)
++        {
++            const std::string name = key.substr(5);
++            for (int i = 0; i < BTN_COUNT; ++i)
++            {
++                if (name == buttonKey(i))
++                {
++                    s.buttons[i] = parseBinding(value);
++                    return;
++                }
++            }
++            for (int d = 0; d < DIR_COUNT; ++d)
++            {
++                if (name == std::string("ls_") + dirKey(d))
++                {
++                    s.leftStick[d] = parseBinding(value);
++                    return;
++                }
++                if (name == std::string("rs_") + dirKey(d))
++                {
++                    s.rightStick[d] = parseBinding(value);
++                    return;
++                }
++            }
++        }
++    }
++
++    inline Settings loadSettingsFile(const std::string &path, bool *found = nullptr)
++    {
++        Settings s = defaultSettings();
++        std::ifstream in(path);
++        if (found)
++            *found = static_cast<bool>(in);
++        if (!in)
++            return s;
++
++        std::string line;
++        while (std::getline(in, line))
++        {
++            const std::string t = detail::trim(line);
++            if (t.empty() || t[0] == '#' || t[0] == ';' || t[0] == '[')
++                continue;
++            const size_t eq = t.find('=');
++            if (eq == std::string::npos)
++                continue;
++            applySetting(s, detail::trim(std::string_view(t).substr(0, eq)),
++                         detail::trim(std::string_view(t).substr(eq + 1)));
++        }
++        return s;
++    }
++
++    inline bool saveSettingsFile(const std::string &path, const Settings &s)
++    {
++        std::ofstream out(path, std::ios::trunc);
++        if (!out)
++            return false;
++
++        const char *modeNames[] = {"windowed", "borderless", "fullscreen"};
++        const char *aspectNames[] = {"4:3", "16:9", "stretch"};
++
++        out << "# PS2Recomp host settings. Written by the launcher; safe to edit by hand.\n\n";
++        out << "[display]\n";
++        out << "window_width = " << s.windowWidth << "\n";
++        out << "window_height = " << s.windowHeight << "\n";
++        out << "window_mode = " << modeNames[static_cast<int>(s.windowMode)] << "\n";
++        out << "vsync = " << (s.vsync ? 1 : 0) << "\n";
++        out << "aspect = " << aspectNames[static_cast<int>(s.aspect)] << "\n";
++        out << "smooth_scaling = " << (s.smoothScaling ? 1 : 0) << "\n\n";
++
++        out << "[game]\n";
++        out << "widescreen_hack = " << (s.widescreenHack ? 1 : 0) << "\n";
++        out << "fps60_hack = " << (s.fps60Hack ? 1 : 0) << "\n";
++        out << "patch_file = " << s.patchFile << "\n\n";
++
++        out << "[mouse]\n";
++        out << "mouse_look = " << (s.mouseLook ? 1 : 0) << "\n";
++        out << "capture_mouse = " << (s.captureMouse ? 1 : 0) << "\n";
++        out << "mouse_sensitivity = " << s.mouseSensitivity << "\n";
++        out << "mouse_deadzone_comp = " << s.mouseDeadzoneComp << "\n";
++        out << "invert_y = " << (s.invertY ? 1 : 0) << "\n\n";
++
++        out << "[bindings]\n";
++        for (int i = 0; i < BTN_COUNT; ++i)
++            out << "bind." << buttonKey(i) << " = " << detail::formatBinding(s.buttons[i]) << "\n";
++        for (int d = 0; d < DIR_COUNT; ++d)
++            out << "bind.ls_" << dirKey(d) << " = " << detail::formatBinding(s.leftStick[d]) << "\n";
++        for (int d = 0; d < DIR_COUNT; ++d)
++            out << "bind.rs_" << dirKey(d) << " = " << detail::formatBinding(s.rightStick[d]) << "\n";
++        return static_cast<bool>(out);
++    }
++
++    inline std::string settingsPath()
++    {
++        const char *env = std::getenv("PS2X_SETTINGS");
++        if (env && env[0] != '\0')
++            return env;
++        return "ps2x_settings.ini";
++    }
++
++    // Loaded once, on first use, and shared by the runtime and game overrides.
++    inline const Settings &settings()
++    {
++        static const Settings s = loadSettingsFile(settingsPath());
++        return s;
++    }
++
++    // Set by a game override that writes the camera from the mouse itself;
++    // the pad then stops turning mouse movement into right-stick input.
++    inline std::atomic<bool> &mouseAimHandledByGame()
++    {
++        static std::atomic<bool> handled{false};
++        return handled;
++    }
++
++    inline bool inputDown(int code)
++    {
++        if (code == 0)
++            return false;
++        if (code >= kMouseBase)
++            return IsMouseButtonDown(code - kMouseBase);
++        return IsKeyDown(code);
++    }
++
++    inline bool bindingDown(const Binding &b)
++    {
++        for (int code : b)
++        {
++            if (inputDown(code))
++                return true;
++        }
++        return false;
++    }
++}
+diff --git a/ps2xRuntime/src/lib/ps2_pad.cpp b/ps2xRuntime/src/lib/ps2_pad.cpp
+index 8590f14..e090148 100644
+--- a/ps2xRuntime/src/lib/ps2_pad.cpp
++++ b/ps2xRuntime/src/lib/ps2_pad.cpp
+@@ -1,5 +1,9 @@
+ #include "runtime/ps2_pad.h"
+ #include "ps2_host_backend.h"
++#include "ps2_host_settings.h"
++
++#include <algorithm>
++#include <cmath>
+ #include <cstring>
+ 
+ namespace
+@@ -7,22 +11,66 @@ namespace
+     constexpr uint8_t kPadAnalogMarker = 0x73;
+     constexpr uint8_t kPadStickCenter = 0x80;
+ 
+-    constexpr uint16_t PAD_LEFT = 0x0080u;
+-    constexpr uint16_t PAD_DOWN = 0x0040u;
+-    constexpr uint16_t PAD_RIGHT = 0x0020u;
+-    constexpr uint16_t PAD_UP = 0x0010u;
+-    constexpr uint16_t PAD_START = 0x0008u;
+-    constexpr uint16_t PAD_R3 = 0x0004u;
+-    constexpr uint16_t PAD_L3 = 0x0002u;
+-    constexpr uint16_t PAD_SELECT = 0x0001u;
+-    constexpr uint16_t PAD_SQUARE = 0x8000u;
+-    constexpr uint16_t PAD_CROSS = 0x4000u;
+-    constexpr uint16_t PAD_CIRCLE = 0x2000u;
+-    constexpr uint16_t PAD_TRIANGLE = 0x1000u;
+-    constexpr uint16_t PAD_R1 = 0x0800u;
+-    constexpr uint16_t PAD_L1 = 0x0400u;
+-    constexpr uint16_t PAD_R2 = 0x0200u;
+-    constexpr uint16_t PAD_L2 = 0x0100u;
++}
++
++namespace
++{
++    uint8_t axisToByte(float v)
++    {
++        v = std::clamp(v, -1.0f, 1.0f);
++        return static_cast<uint8_t>(std::lround(127.5f + v * 127.5f));
++    }
++
++    float keyAxis(const ps2_host::Binding &negative, const ps2_host::Binding &positive)
++    {
++        float v = 0.0f;
++        if (ps2_host::bindingDown(negative))
++            v -= 1.0f;
++        if (ps2_host::bindingDown(positive))
++            v += 1.0f;
++        return v;
++    }
++
++    // Mouse movement since the last poll, turned into a right-stick deflection.
++    // A stick is a rate control, so this is an approximation of true mouse aim;
++    // a game override can replace it by writing the camera angles directly.
++    void mouseToStick(const ps2_host::Settings &s, float &rx, float &ry)
++    {
++        static bool havePrev = false;
++        static Vector2 prev{0.0f, 0.0f};
++
++        const Vector2 pos = GetMousePosition();
++        if (!havePrev)
++        {
++            prev = pos;
++            havePrev = true;
++            return;
++        }
++        const float dx = pos.x - prev.x;
++        const float dy = pos.y - prev.y;
++        prev = pos;
++
++        if (!s.mouseLook || !IsCursorHidden() || ps2_host::mouseAimHandledByGame().load(std::memory_order_relaxed))
++            return;
++
++        // Full deflection at about 50 px per poll with sensitivity 1.0.
++        constexpr float kPixelsToStick = 1.0f / 50.0f;
++        auto shape = [&](float d)
++        {
++            if (d == 0.0f)
++                return 0.0f;
++            float v = d * kPixelsToStick * s.mouseSensitivity;
++            v += (v > 0.0f ? s.mouseDeadzoneComp : -s.mouseDeadzoneComp);
++            return std::clamp(v, -1.0f, 1.0f);
++        };
++
++        const float mx = shape(dx);
++        const float my = shape(dy) * (s.invertY ? -1.0f : 1.0f);
++        if (mx != 0.0f)
++            rx = mx;
++        if (my != 0.0f)
++            ry = my;
++    }
+ }
+ 
+ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
+@@ -37,88 +85,75 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
+     data[3] = 0xFF;
+     data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
+ 
++    const ps2_host::Settings &settings = ps2_host::settings();
++
+     uint16_t btns = 0xFFFFu;
+-    constexpr int kGamepad = 0;
+-    const bool useGamepad = IsGamepadAvailable(kGamepad);
+-    auto clearBit = [&btns](uint16_t mask)
+-    { btns &= ~mask; };
++    float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
+ 
+-    if (useGamepad)
++    constexpr int kGamepad = 0;
++    if (IsGamepadAvailable(kGamepad))
+     {
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_UP))
+-            clearBit(PAD_UP);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN))
+-            clearBit(PAD_DOWN);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_LEFT))
+-            clearBit(PAD_LEFT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_FACE_RIGHT))
+-            clearBit(PAD_RIGHT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
+-            clearBit(PAD_CROSS);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))
+-            clearBit(PAD_CIRCLE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_LEFT))
+-            clearBit(PAD_SQUARE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_FACE_UP))
+-            clearBit(PAD_TRIANGLE);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_1))
+-            clearBit(PAD_L1);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_1))
+-            clearBit(PAD_R1);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_2))
+-            clearBit(PAD_L2);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_2))
+-            clearBit(PAD_R2);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT))
+-            clearBit(PAD_START);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_MIDDLE_LEFT))
+-            clearBit(PAD_SELECT);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_LEFT_THUMB))
+-            clearBit(PAD_L3);
+-        if (IsGamepadButtonDown(kGamepad, GAMEPAD_BUTTON_RIGHT_THUMB))
+-            clearBit(PAD_R3);
+-
+-        float lx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_X);
+-        float ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
+-        float rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
+-        float ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
+-        data[6] = static_cast<uint8_t>(128 + lx * 127);
+-        data[7] = static_cast<uint8_t>(128 + ly * 127);
+-        data[4] = static_cast<uint8_t>(128 + rx * 127);
+-        data[5] = static_cast<uint8_t>(128 + ry * 127);
++        static const int kGamepadButtons[ps2_host::BTN_COUNT] = {
++            GAMEPAD_BUTTON_MIDDLE_LEFT,      // Select
++            GAMEPAD_BUTTON_LEFT_THUMB,       // L3
++            GAMEPAD_BUTTON_RIGHT_THUMB,      // R3
++            GAMEPAD_BUTTON_MIDDLE_RIGHT,     // Start
++            GAMEPAD_BUTTON_LEFT_FACE_UP,     // Up
++            GAMEPAD_BUTTON_LEFT_FACE_RIGHT,  // Right
++            GAMEPAD_BUTTON_LEFT_FACE_DOWN,   // Down
++            GAMEPAD_BUTTON_LEFT_FACE_LEFT,   // Left
++            GAMEPAD_BUTTON_LEFT_TRIGGER_2,   // L2
++            GAMEPAD_BUTTON_RIGHT_TRIGGER_2,  // R2
++            GAMEPAD_BUTTON_LEFT_TRIGGER_1,   // L1
++            GAMEPAD_BUTTON_RIGHT_TRIGGER_1,  // R1
++            GAMEPAD_BUTTON_RIGHT_FACE_UP,    // Triangle
++            GAMEPAD_BUTTON_RIGHT_FACE_RIGHT, // Circle
++            GAMEPAD_BUTTON_RIGHT_FACE_DOWN,  // Cross
++            GAMEPAD_BUTTON_RIGHT_FACE_LEFT,  // Square
++        };
++        for (int i = 0; i < ps2_host::BTN_COUNT; ++i)
++        {
++            if (IsGamepadButtonDown(kGamepad, kGamepadButtons[i]))
++                btns &= static_cast<uint16_t>(~(1u << i));
++        }
++
++        lx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_X);
++        ly = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_LEFT_Y);
++        rx = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_X);
++        ry = GetGamepadAxisMovement(kGamepad, GAMEPAD_AXIS_RIGHT_Y);
+     }
+-    else
++
++    if (IsWindowFocused())
+     {
+-        if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W))
+-            clearBit(PAD_UP);
+-        if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S))
+-            clearBit(PAD_DOWN);
+-        if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A))
+-            clearBit(PAD_LEFT);
+-        if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D))
+-            clearBit(PAD_RIGHT);
+-        if (IsKeyDown(KEY_X) || IsKeyDown(KEY_SPACE))
+-            clearBit(PAD_CROSS);
+-        if (IsKeyDown(KEY_C) || IsKeyDown(KEY_ESCAPE))
+-            clearBit(PAD_CIRCLE);
+-        if (IsKeyDown(KEY_Z) || IsKeyDown(KEY_KP_0))
+-            clearBit(PAD_SQUARE);
+-        if (IsKeyDown(KEY_V) || IsKeyDown(KEY_KP_1))
+-            clearBit(PAD_TRIANGLE);
+-        if (IsKeyDown(KEY_Q))
+-            clearBit(PAD_L1);
+-        if (IsKeyDown(KEY_E))
+-            clearBit(PAD_R1);
+-        if (IsKeyDown(KEY_LEFT_SHIFT))
+-            clearBit(PAD_L2);
+-        if (IsKeyDown(KEY_RIGHT_SHIFT))
+-            clearBit(PAD_R2);
+-        if (IsKeyDown(KEY_ENTER))
+-            clearBit(PAD_START);
+-        if (IsKeyDown(KEY_TAB))
+-            clearBit(PAD_SELECT);
++        for (int i = 0; i < ps2_host::BTN_COUNT; ++i)
++        {
++            if (ps2_host::bindingDown(settings.buttons[i]))
++                btns &= static_cast<uint16_t>(~(1u << i));
++        }
++
++        const float klx = keyAxis(settings.leftStick[ps2_host::DIR_LEFT], settings.leftStick[ps2_host::DIR_RIGHT]);
++        const float kly = keyAxis(settings.leftStick[ps2_host::DIR_UP], settings.leftStick[ps2_host::DIR_DOWN]);
++        const float krx = keyAxis(settings.rightStick[ps2_host::DIR_LEFT], settings.rightStick[ps2_host::DIR_RIGHT]);
++        const float kry = keyAxis(settings.rightStick[ps2_host::DIR_UP], settings.rightStick[ps2_host::DIR_DOWN]);
++        if (klx != 0.0f || kly != 0.0f)
++        {
++            // Keep diagonals inside the stick's circle.
++            const float len = std::sqrt(klx * klx + kly * kly);
++            lx = klx / len;
++            ly = kly / len;
++        }
++        if (krx != 0.0f)
++            rx = krx;
++        if (kry != 0.0f)
++            ry = kry;
++
++        mouseToStick(settings, rx, ry);
+     }
+ 
++    data[6] = axisToByte(lx);
++    data[7] = axisToByte(ly);
++    data[4] = axisToByte(rx);
++    data[5] = axisToByte(ry);
+     data[2] = static_cast<uint8_t>(btns & 0xFF);
+     data[3] = static_cast<uint8_t>(btns >> 8);
+     return true;
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index e60e0ba..d34489a 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -12,6 +12,7 @@
+ #include "Kernel/Stubs/GS.h"
+ #include "Kernel/Stubs/MPEG.h"
+ #include "ps2_host_backend.h"
++#include "ps2_host_settings.h"
+ #include "ps2_iop_host.h"
+ #include "ps2_audio_stream.h"
+ #include "ps2x/iop/iop_subsystem.h"
+@@ -814,11 +815,36 @@ bool PS2Runtime::initialize(const char *title)
+         }
+ #if defined(PLATFORM_VITA)
+         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
+-#else
++#elif defined(__ANDROID__)
+         SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+         InitAudioDevice();
+         m_audioBackend.setAudioReady(IsAudioDeviceReady());
++#else
++        {
++            const ps2_host::Settings &hostSettings = ps2_host::settings();
++            unsigned int flags = FLAG_WINDOW_RESIZABLE;
++            if (hostSettings.vsync)
++                flags |= FLAG_VSYNC_HINT;
++            if (hostSettings.windowMode == ps2_host::WindowMode::Fullscreen)
++                flags |= FLAG_FULLSCREEN_MODE;
++            SetConfigFlags(flags);
++            InitWindow(hostSettings.windowWidth, hostSettings.windowHeight, title);
++            if (hostSettings.windowMode == ps2_host::WindowMode::Borderless)
++                ToggleBorderlessWindowed();
++
++            // Esc is a game binding (Start by default), not "close window".
++            SetExitKey(KEY_NULL);
++            if (hostSettings.mouseLook && hostSettings.captureMouse)
++                DisableCursor();
++
++            RUNTIME_LOG("[host] window " << hostSettings.windowWidth << "x" << hostSettings.windowHeight
++                                         << " mode=" << static_cast<int>(hostSettings.windowMode)
++                                         << " aspect=" << static_cast<int>(hostSettings.aspect)
++                                         << " settings=" << ps2_host::settingsPath());
++        }
++        InitAudioDevice();
++        m_audioBackend.setAudioReady(IsAudioDeviceReady());
+ #endif
+         SetTargetFPS(60);
+         if (m_debugUiInitCallback)
+@@ -2467,6 +2493,7 @@ void PS2Runtime::run()
+     Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
+     Texture2D frameTex = LoadTextureFromImage(blank);
+     UnloadImage(blank);
++    SetTextureFilter(frameTex, ps2_host::settings().smoothScaling ? TEXTURE_FILTER_BILINEAR : TEXTURE_FILTER_POINT);
+ 
+     std::atomic<bool> gameThreadFinished{false};
+ 
+@@ -2549,9 +2576,49 @@ void PS2Runtime::run()
+         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
+         const float screenWidth = static_cast<float>(GetScreenWidth());
+         const float screenHeight = static_cast<float>(GetScreenHeight());
++#if defined(PLATFORM_VITA) || defined(__ANDROID__)
+         const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
+         const float dstWidth = srcWidth * scale;
+         const float dstHeight = srcHeight * scale;
++#else
++        // A PS2 frame is shown at the TV's aspect ratio, not its pixel ratio:
++        // 640x448 fills a 4:3 screen, or a 16:9 one with a widescreen hack.
++        float targetAspect = 4.0f / 3.0f;
++        switch (ps2_host::settings().aspect)
++        {
++        case ps2_host::AspectMode::Wide16x9:
++            targetAspect = 16.0f / 9.0f;
++            break;
++        case ps2_host::AspectMode::Stretch:
++            targetAspect = screenWidth / std::max(1.0f, screenHeight);
++            break;
++        default:
++            break;
++        }
++        float dstWidth = screenWidth;
++        float dstHeight = screenWidth / targetAspect;
++        if (dstHeight > screenHeight)
++        {
++            dstHeight = screenHeight;
++            dstWidth = screenHeight * targetAspect;
++        }
++
++        // F10 frees or recaptures the mouse; F11 toggles borderless fullscreen.
++        if (IsKeyPressed(KEY_F10))
++        {
++            if (IsCursorHidden())
++                EnableCursor();
++            else
++                DisableCursor();
++        }
++        if (IsKeyPressed(KEY_F11))
++            ToggleBorderlessWindowed();
++        if (ps2_host::settings().mouseLook && ps2_host::settings().captureMouse &&
++            !IsCursorHidden() && IsWindowFocused() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
++        {
++            DisableCursor();
++        }
++#endif
+         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
+         const Rectangle dstRect{
+             (screenWidth - dstWidth) * 0.5f,

@@ -1,0 +1,20 @@
+# Instruction patches for The Shield (USA, SLUS-21040), applied while recompiling.
+#
+# scripts/recompile.ps1 appends this file to the generated recompiler config,
+# so it may only contain tables the generated config does not have:
+# [patches], [mmio], [jump_tables]. Add stubs in the Ghidra export instead.
+#
+# Use this file for values built into code (lui/ori immediates, branch counts):
+# the recompiled C++ hard-codes them, so they cannot be patched in memory later.
+# Each entry replaces the 32-bit MIPS instruction at an address.
+#
+# Unlike runtime_patches.ini these are always on, so each change needs a
+# recompile to undo. Keep widescreen experiments in data patches where you can.
+#
+# work/scan/widescreen_candidates.toml (written by shield_scan) has ready-made
+# lines; uncomment one candidate at a time, recompile, and test.
+
+[patches]
+instructions = [
+  # { address = "0x00123456", value = "0x3C013FE3" },  # example: lui $at, 0x3FE3 (4:3 -> 16:9)
+]

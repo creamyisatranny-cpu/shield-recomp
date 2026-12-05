@@ -1,0 +1,13 @@
+# Your game files: never commit these
+*.iso
+*.bin
+*.cue
+*.7z
+game/
+work/
+dist/
+
+# Build output and fetched dependencies
+build/
+out/
+external/

@@ -18,6 +18,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -42,3 +44,17 @@ jobs:
         with:
           name: ShieldLauncher-windows
           path: out/
+
+      # Also publish it as a release, so there is a plain download link:
+      # https://github.com/<owner>/<repo>/releases/latest
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive -Path out\* -DestinationPath ShieldLauncher-windows.zip -Force
+          gh release delete launcher-latest --yes --cleanup-tag 2>&1 | Out-Null
+          gh release create launcher-latest ShieldLauncher-windows.zip --latest `
+            --title "Shield Launcher (latest build)" `
+            --notes "ShieldLauncher.exe and shield_scan.exe, built from commit ${{ github.sha }}. No game files included."
